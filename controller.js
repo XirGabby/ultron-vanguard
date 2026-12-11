@@ -115,7 +115,7 @@ globalThis.controller = {
         goal = [focus.x, focus.y];
       } else if (objectives.length) {
         // split: heaviest objective for most, flank for last unit
-        const ob = objectives[Math.min(idx === alive.length - 1 && objectives.length > 1 ? 1 : 0, objectives.length - 1)];
+        const ob = objectives[0];
         goal = [ob.x, ob.y];
       } else goal = hill;
       // retreat badly hurt mbt toward spawn if outnumbered nearby
@@ -129,6 +129,12 @@ globalThis.controller = {
           lastGoal[u.id] = key;
         }
         let wp = goal;
+        // if direct line is passable, drive straight (A* waypoint following corners badly)
+        let direct = true;
+        const steps = Math.max(1, Math.floor(dist(u.x,u.y,goal[0],goal[1]) / FP));
+        for (let i=1;i<steps;i++){ const x=u.x+(goal[0]-u.x)*i/steps, y=u.y+(goal[1]-u.y)*i/steps;
+          if(!passableTile(Math.floor(x/FP),Math.floor(y/FP))){direct=false;break;} }
+        if (!direct) {
         const p = paths[u.id];
         if (p && p.length > 2) {
           // waypoint a few tiles ahead
@@ -137,7 +143,7 @@ globalThis.controller = {
           const ahead = p[Math.min(p.length - 1, bestI + 4)];
           wp = [ahead[0] * FP + FP / 2, ahead[1] * FP + FP / 2];
           if (dist(u.x, u.y, goal[0], goal[1]) < 3 * FP) wp = goal;
-        }
+        } }
         if (dist(u.x, u.y, goal[0], goal[1]) > FP * 0.8) steerTo(u, wp[0], wp[1], order, speed);
       }
 
