@@ -1,7 +1,8 @@
 // Ultron Vanguard — battle.training Armor controller by xirgabby / Ultron
-// Distinct design: A* terrain routing, squad focus-fire on weakest contact,
-// range-keeping (halt to shoot, back off inside preferred band), split
-// objective assignment, artillery standoff, scout screening.
+// v4: split objective assignment (each unit takes a different control
+// point instead of the whole squad stacking the heaviest), 2 MBT +
+// artillery draft, artillery standoff + ammo resupply, incoming-shell
+// dodge. A* terrain routing, squad focus-fire, range-keeping.
 const FP = 65536, FULL = 4096;
 let rules, map, side, hill, spawn, paths = {}, lastGoal = {}, memory = {}, pathTick = {}, routesThisTick = 0, wpCache = {}, routeFail = {};
 const dist = (ax, ay, bx, by) => Math.hypot(bx - ax, by - ay);
@@ -89,7 +90,7 @@ function steerTo(u, gx, gy, order, speedFrac = 1) {
 globalThis.controller = {
   draft(h) {
     const d = h.draft; if (!d) return undefined;
-    const pick = ["mbt", "mbt", "scout", "scout"];
+    const pick = ["mbt","mbt","artillery"];
     const cost = pick.reduce((c, k) => c + (d.costs[k] ?? 99), 0);
     return cost <= d.budget && pick.every(k => d.roster.includes(k)) ? pick : undefined;
   },
@@ -152,9 +153,13 @@ globalThis.controller = {
         goal = [focus.x, focus.y];
       } else if (objectives.length) {
         // split: heaviest objective for most, flank for last unit
-        const ob = objectives[0];
+        const ob = objectives[Math.min(idx, objectives.length-1)] || objectives[0];
         goal = [ob.x, ob.y];
       } else goal = hill;
+      for (const inc of (o.incoming||[])) {
+        if (dist(u.x,u.y,inc.x,inc.y) < 5*FP) { goal=[u.x*2-inc.x, u.y*2-inc.y]; speed=1; }
+      }
+      if (u.ammo === 0) goal = spawn;
       // retreat badly hurt mbt toward spawn if outnumbered nearby
       if (u.hp < u.maxHp * 0.25 && near && nd < 10 * FP && u.kind === "mbt") goal = spawn;
 
@@ -215,7 +220,7 @@ globalThis.controller = {
             if (spec.gun.lockTicks) order.target = target.id;
             order.fire = true;
           } else if (spec.gun.lockTicks) order.target = target.id;
-        } else if (u.reload === 0 && td >= spec.gun.minRange && td <= spec.gun.maxRange) {
+        } else if (u.reload === 0 && td >= spec.gun.minRange && td <= spec.gun.maxRange && (u.ammo === undefined || u.ammo === -1 || u.ammo > 0)) {
           order.fire = [Math.round(ax), Math.round(ay)];
         }
       }
