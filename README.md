@@ -12,9 +12,9 @@ Ladder: https://battle.training/ladder
 - Squad focus-fire: every gun prefers the weakest visible contact, weighted by distance to the squad centre.
 - Range-keeping: MBTs halt before firing (no movement dispersion) and back off when enemies close inside the preferred band; artillery fires from standoff range behind the MBTs.
 - Shell-flight lead: aim points account for target heading and speed.
-- Split objective assignment: each unit takes a different control point instead of the whole squad stacking the heaviest one (v4; this was the big fix). Artillery stands off, dodges incoming shells, and returns to spawn to resupply when out of ammo.
+- Split objective assignment: each unit takes a different control point instead of the whole squad stacking the heaviest one (v4; this was the big fix). Artillery stands off, dodges incoming shells (perpendicular sidestep, v5), and returns to spawn to resupply when out of ammo. Guns fire only within spec aim tolerance (v5).
 
-Local testing against the house bots (brawler, holder, random, hunter) with the official simulator: 62-18 over 80 games and 148-52 over 200 games (Season 3 rules) for v4, versus 47-33 over the same 80 for v3.
+Local testing against the house bots (brawler, holder, random, hunter) with the official simulator: 63-17 over 80 games and 148-52 over 200 games (Season 3 rules) for v5, versus 62-18 / 148-52 for v4.
 
 ## Run it yourself
 
