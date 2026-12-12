@@ -1,5 +1,6 @@
 // Ultron Vanguard — battle.training Armor controller by xirgabby / Ultron
-// v4: split objective assignment (each unit takes a different control
+// v5: perpendicular shell dodge + strict aim tolerance (fire only
+// within spec aimTolerance). v4: split objective assignment (each unit takes a different control
 // point instead of the whole squad stacking the heaviest), 2 MBT +
 // artillery draft, artillery standoff + ammo resupply, incoming-shell
 // dodge. A* terrain routing, squad focus-fire, range-keeping.
@@ -157,7 +158,7 @@ globalThis.controller = {
         goal = [ob.x, ob.y];
       } else goal = hill;
       for (const inc of (o.incoming||[])) {
-        if (dist(u.x,u.y,inc.x,inc.y) < 5*FP) { goal=[u.x*2-inc.x, u.y*2-inc.y]; speed=1; }
+        if (dist(u.x,u.y,inc.x,inc.y) < 6*FP) { const dx=u.x-inc.x, dy=u.y-inc.y, m=Math.max(1,Math.hypot(dx,dy)); goal=[u.x - dy/m*8*FP, u.y + dx/m*8*FP]; speed=1; }
       }
       if (u.ammo === 0) goal = spawn;
       // retreat badly hurt mbt toward spawn if outnumbered nearby
@@ -214,7 +215,7 @@ globalThis.controller = {
           if (spec.secondary && u.reload2 === 0 && td <= spec.secondary.maxRange) { order.aimAt = [ax, ay]; order.fire = true; }
         } else if (spec.gun.mode === "direct") {
           order.aimAt = [ax, ay];
-          const aimed = Math.abs(angDiff(u.turret, angleTo(u.x, u.y, ax, ay))) <= Math.max(spec.gun.aimTolerance, 20);
+          const aimed = Math.abs(angDiff(u.turret, angleTo(u.x, u.y, ax, ay))) <= spec.gun.aimTolerance;
           const ammoOk = u.ammo === undefined || u.ammo === -1 || u.ammo > 0;
           if (u.reload === 0 && aimed && td <= spec.gun.maxRange && td >= (spec.gun.minRange || 0) && ammoOk) {
             if (spec.gun.lockTicks) order.target = target.id;
