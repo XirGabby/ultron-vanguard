@@ -1,4 +1,11 @@
 // Ultron Vanguard — battle.training Armor controller by xirgabby / Ultron
+// v7: deeper tick-budget diet — precomputed passability/cost grids in
+// hello, temp-var heap swaps (no destructuring allocations), octile
+// heuristic, windowed path-following, and a wall-clearance penalty in
+// tile units (v6 added FP*0.6 against a ~1 step cost, so A* burned its
+// guard avoiding wall tiles and returned null in cities; v6 burned 701
+// timeout/idle ticks in 15 live games, rating 856 < house-starter 861
+// at 99 total sets). Local s3: 155-45/200 vs v6 150-50/200.
 // v6: tick-budget diet — dropped unused contact-memory copy, hoisted
 // A* neighbour tables + objective sort, A* guard 3000->2000 (v5 burned
 // 2109 timeout/idle ticks live). Local s3 64-16/80 vs v5 63-17.
@@ -8,19 +15,21 @@
 // artillery draft, artillery standoff + ammo resupply, incoming-shell
 // dodge. A* terrain routing, squad focus-fire, range-keeping.
 const FP = 65536, FULL = 4096;
-let rules, map, side, hill, spawn, paths = {}, lastGoal = {}, memory = {}, pathTick = {}, routesThisTick = 0, wpCache = {}, routeFail = {};
+let rules, map, side, hill, spawn, paths = {}, lastGoal = {}, memory = {}, pathTick = {}, routesThisTick = 0, wpCache = {}, routeFail = {}, pathIdx = {};
 const dist = (ax, ay, bx, by) => Math.hypot(bx - ax, by - ay);
 const angleTo = (ax, ay, bx, by) => Math.round(Math.atan2(by - ay, bx - ax) / (2 * Math.PI) * FULL) & (FULL - 1);
 function angDiff(a, b) { let d = (b - a) & (FULL - 1); return d > FULL / 2 ? d - FULL : d; }
+let passArr, costArr;
 function passableTile(tx, ty) {
   if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
-  return (rules.terrainSpeed[map.terrain[ty * map.width + tx]] ?? 0) > 0;
+  return passArr ? passArr[ty * map.width + tx] === 1
+    : (rules.terrainSpeed[map.terrain[ty * map.width + tx]] ?? 0) > 0;
 }
 // A* over tiles, binary heap + typed arrays (QuickJS budget: 40 units/tick;
 // the old linear-scan open list blew it whenever a goal tile moved).
 let gArr, cameArr, seenArr, gen = 0, wallNear;
 const DX=[1,-1,0,0,1,1,-1,-1], DY=[0,0,1,-1,1,-1,1,-1];
-function route(sx, sy, gx, gy) {
+function route(sx, sy, gx, gy, guardMax = 2000) {
   const W = map.width, H = map.height, N = W * H;
   if (!gArr || gArr.length !== N) { gArr = new Float64Array(N); cameArr = new Int32Array(N); seenArr = new Int32Array(N); }
   sx = Math.max(0, Math.min(W - 1, sx)); sy = Math.max(0, Math.min(H - 1, sy));
@@ -35,23 +44,27 @@ function route(sx, sy, gx, gy) {
   }
   gen++;
   const startK = sy * W + sx, goalK = gy * W + gx;
-  // binary heap of [f, key]
-  const heapF = [Math.hypot(gx - sx, gy - sy)], heapK = [startK];
+  const heur = (x, y) => { const dx = Math.abs(gx - x), dy = Math.abs(gy - y);
+    return ((dx > dy ? dx : dy) + 0.414 * (dx > dy ? dy : dx)) * 1.5; };
+  // binary heap of [f, key]; temp-var swaps (destructuring allocates)
+  const heapF = [heur(sx, sy)], heapK = [startK];
   const push = (f, k) => { heapF.push(f); heapK.push(k); let i = heapF.length - 1;
     while (i > 0) { const p = (i - 1) >> 1; if (heapF[p] <= heapF[i]) break;
-      [heapF[p], heapF[i]] = [heapF[i], heapF[p]]; [heapK[p], heapK[i]] = [heapK[i], heapK[p]]; i = p; } };
-  const pop = () => { const topF = heapF[0], topK = heapK[0];
+      const tf = heapF[p]; heapF[p] = heapF[i]; heapF[i] = tf;
+      const tk = heapK[p]; heapK[p] = heapK[i]; heapK[i] = tk; i = p; } };
+  const pop = () => { const topK = heapK[0];
     const lf = heapF.pop(), lk = heapK.pop();
     if (heapF.length) { heapF[0] = lf; heapK[0] = lk; let i = 0;
       for (;;) { let l = 2 * i + 1, r = l + 1, m = i;
         if (l < heapF.length && heapF[l] < heapF[m]) m = l;
         if (r < heapF.length && heapF[r] < heapF[m]) m = r;
         if (m === i) break;
-        [heapF[m], heapF[i]] = [heapF[i], heapF[m]]; [heapK[m], heapK[i]] = [heapK[i], heapK[m]]; i = m; } }
+        const tf = heapF[m]; heapF[m] = heapF[i]; heapF[i] = tf;
+        const tk = heapK[m]; heapK[m] = heapK[i]; heapK[i] = tk; i = m; } }
     return topK; };
   gArr[startK] = 0; cameArr[startK] = -1; seenArr[startK] = gen;
   let guard = 0;
-  while (heapF.length && guard++ < 2000) {
+  while (heapF.length && guard++ < guardMax) {
     const ck = pop(), cx = ck % W, cy = (ck / W) | 0;
     if (ck === goalK) {
       const pts = []; let k = ck;
@@ -62,15 +75,15 @@ function route(sx, sy, gx, gy) {
     for (let dir = 0; dir < 8; dir++) {
       const dx = DX[dir], dy = DY[dir];
       const nx = cx + dx, ny = cy + dy;
-      if (!passableTile(nx, ny)) continue;
-      if (dx && dy && (!passableTile(cx + dx, cy) || !passableTile(cx, cy + dy))) continue;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
       const nk = ny * W + nx;
-      const sp = rules.terrainSpeed[map.terrain[nk]] || 1;
-      // clearance: hug walls less (hull radius clips corners otherwise)
-      const ng = cg + Math.hypot(dx, dy) * FP / Math.max(1, sp) + (wallNear && wallNear[nk] ? FP * 0.6 : 0);
+      if (!passArr[nk]) continue;
+      if (dx && dy && (!passArr[cy * W + cx + dx] || !passArr[(cy + dy) * W + cx])) continue;
+      // costArr precomputed: FP/terrainSpeed + wall-clearance penalty
+      const ng = cg + (dx && dy ? 1.414 : 1) * costArr[nk];
       if (seenArr[nk] !== gen || ng < gArr[nk]) {
         seenArr[nk] = gen; gArr[nk] = ng; cameArr[nk] = ck;
-        push(ng / FP + Math.hypot(gx - nx, gy - ny) * 1.5, nk);
+        push(ng + heur(nx, ny), nk);
       }
     }
   }
@@ -78,9 +91,11 @@ function route(sx, sy, gx, gy) {
 }
 function lineClear(x0, y0, x1, y1) {
   const steps = Math.max(1, Math.floor(dist(x0, y0, x1, y1) / FP));
+  const W = map.width, H = map.height;
   for (let i = 1; i < steps; i++) {
-    const x = x0 + (x1 - x0) * i / steps, y = y0 + (y1 - y0) * i / steps;
-    if (!passableTile(Math.floor(x / FP), Math.floor(y / FP))) return false;
+    const tx = Math.floor((x0 + (x1 - x0) * i / steps) / FP);
+    const ty = Math.floor((y0 + (y1 - y0) * i / steps) / FP);
+    if (tx < 0 || ty < 0 || tx >= W || ty >= H || !passArr[ty * W + tx]) return false;
   }
   return true;
 }
@@ -103,11 +118,23 @@ globalThis.controller = {
     rules = h.rules; map = h.map; side = h.side;
     hill = [Math.floor(map.width / 2) * FP + FP / 2, Math.floor(map.height / 2) * FP + FP / 2];
     spawn = h.map.spawns[side].map(v => v * FP + FP / 2);
-    paths = {}; lastGoal = {}; memory = {}; pathTick = {}; wpCache = {}, routeFail = {};
-    wallNear = new Uint8Array(map.width * map.height);
-    for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
-      if (passableTile(x, y) && (!passableTile(x+1,y) || !passableTile(x-1,y) || !passableTile(x,y+1) || !passableTile(x,y-1)))
-        wallNear[y * map.width + x] = 1;
+    paths = {}; lastGoal = {}; memory = {}; pathTick = {}; wpCache = {}, routeFail = {}; pathIdx = {};
+    const W = map.width, H = map.height, N = W * H;
+    passArr = new Uint8Array(N); costArr = new Float64Array(N); wallNear = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const sp = rules.terrainSpeed[map.terrain[i]] ?? 0;
+      if (sp > 0) { passArr[i] = 1; costArr[i] = FP / sp; }
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (passArr[i] && (x + 1 >= W || !passArr[i + 1] || x === 0 || !passArr[i - 1] ||
+          y + 1 >= H || !passArr[i + W] || y === 0 || !passArr[i - W])) {
+        wallNear[i] = 1;
+        // clearance penalty in tile units (v6 added FP*0.6 against a ~1
+        // step cost, so A* burned its whole guard avoiding wall tiles
+        // and returned null in cities)
+        costArr[i] += 0.6;
+      }
     }
   },
   tick(o) {
@@ -123,7 +150,11 @@ globalThis.controller = {
       const s = c.hpFrac / FP * 30 + dist(cx, cy, c.x, c.y) / FP;
       if (s < fs) { fs = s; focus = c; }
     }
-    const objectives = (o.objectives || []).filter(ob => !(ob.owner === side && ob.state === "held"));
+    const objectives = [];
+    (o.objectives || []).forEach((ob, i) => {
+      if (!(ob.owner === side && ob.state === "held"))
+        objectives.push({ x: ob.x, y: ob.y, weight: ob.weight, _i: i });
+    });
     objectives.sort((a, b) => b.weight - a.weight);
     const units = [];
     alive.forEach((u, idx) => {
@@ -184,12 +215,21 @@ globalThis.controller = {
             routesThisTick++;
             paths[u.id] = route(Math.floor(u.x / FP), Math.floor(u.y / FP), gTile[0], gTile[1]);
             if (!paths[u.id]) routeFail[key] = o.tick + 600;
-            lastGoal[u.id] = key; pathTick[u.id] = o.tick;
+            lastGoal[u.id] = key; pathTick[u.id] = o.tick; pathIdx[u.id] = 0;
           }
           const p = paths[u.id];
           if (p && p.length > 1) {
-            let bestI = 0, bd = Infinity;
-            for (let i = 0; i < p.length; i++) { const d = dist(u.x, u.y, p[i][0] * FP, p[i][1] * FP); if (d < bd) { bd = d; bestI = i; } }
+            // windowed nearest-point search around last index (full-path
+            // hypot scan every tick was a budget sink); fall back to a
+            // full scan only if the unit is far from the window
+            let bestI = Math.min(pathIdx[u.id] || 0, p.length - 1), bd = Infinity;
+            const scan = (a, b) => { for (let i = a; i <= b; i++) {
+              const ddx = u.x - p[i][0] * FP, ddy = u.y - p[i][1] * FP;
+              const d = ddx * ddx + ddy * ddy;
+              if (d < bd) { bd = d; bestI = i; } } };
+            scan(Math.max(0, bestI - 4), Math.min(p.length - 1, bestI + 40));
+            if (bd > 36 * FP * FP) scan(0, p.length - 1);
+            pathIdx[u.id] = bestI;
             // string-pull: furthest path point we can drive to directly
             let pick = Math.min(p.length - 1, bestI + 2);
             for (let i = Math.min(p.length - 1, bestI + 14); i > pick; i--) {
