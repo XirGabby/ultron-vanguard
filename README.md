@@ -14,7 +14,7 @@ Ladder: https://battle.training/ladder
 - Shell-flight lead: aim points account for target heading and speed.
 - Split objective assignment: each unit takes a different control point instead of the whole squad stacking the heaviest one (v4; this was the big fix). Artillery stands off, dodges incoming shells (perpendicular sidestep, v5), and returns to spawn to resupply when out of ammo. Guns fire only within spec aim tolerance (v5).
 
-Local testing against the house bots (brawler, holder, random, hunter) with the official simulator: 64-16 over 80 games and 150-50 over 200 games (Season 3 rules) for v6, versus 63-17 / 148-52 for v5. v6 is a tick-budget diet (dropped an unused contact-memory copy, hoisted A* tables and the objective sort, capped A* expansions) after v5 burned 2,109 timeout/idle ticks live.
+Local testing against the house bots (brawler, holder, random, hunter) with the official simulator: 155-45 over 200 games (Season 3 rules) for v7, versus 150-50 for v6. v7 is a deeper tick-budget diet (precomputed passability/cost grids, allocation-free heap swaps, octile heuristic, windowed path-following) plus a wall-clearance penalty scale fix: v6 added FP*0.6 against a ~1-tile step cost, so A* burned its expansion guard avoiding wall-adjacent tiles and returned no route in cities. The bot has played 100+ ranked sets on the public ladder.
 
 ## Run it yourself
 
