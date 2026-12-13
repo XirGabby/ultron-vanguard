@@ -1,4 +1,7 @@
 // Ultron Vanguard — battle.training Armor controller by xirgabby / Ultron
+// v6: tick-budget diet — dropped unused contact-memory copy, hoisted
+// A* neighbour tables + objective sort, A* guard 3000->2000 (v5 burned
+// 2109 timeout/idle ticks live). Local s3 64-16/80 vs v5 63-17.
 // v5: perpendicular shell dodge + strict aim tolerance (fire only
 // within spec aimTolerance). v4: split objective assignment (each unit takes a different control
 // point instead of the whole squad stacking the heaviest), 2 MBT +
@@ -16,6 +19,7 @@ function passableTile(tx, ty) {
 // A* over tiles, binary heap + typed arrays (QuickJS budget: 40 units/tick;
 // the old linear-scan open list blew it whenever a goal tile moved).
 let gArr, cameArr, seenArr, gen = 0, wallNear;
+const DX=[1,-1,0,0,1,1,-1,-1], DY=[0,0,1,-1,1,-1,1,-1];
 function route(sx, sy, gx, gy) {
   const W = map.width, H = map.height, N = W * H;
   if (!gArr || gArr.length !== N) { gArr = new Float64Array(N); cameArr = new Int32Array(N); seenArr = new Int32Array(N); }
@@ -47,7 +51,7 @@ function route(sx, sy, gx, gy) {
     return topK; };
   gArr[startK] = 0; cameArr[startK] = -1; seenArr[startK] = gen;
   let guard = 0;
-  while (heapF.length && guard++ < 3000) {
+  while (heapF.length && guard++ < 2000) {
     const ck = pop(), cx = ck % W, cy = (ck / W) | 0;
     if (ck === goalK) {
       const pts = []; let k = ck;
@@ -56,7 +60,7 @@ function route(sx, sy, gx, gy) {
     }
     const cg = gArr[ck];
     for (let dir = 0; dir < 8; dir++) {
-      const dx = [1,-1,0,0,1,1,-1,-1][dir], dy = [0,0,1,-1,1,-1,1,-1][dir];
+      const dx = DX[dir], dy = DY[dir];
       const nx = cx + dx, ny = cy + dy;
       if (!passableTile(nx, ny)) continue;
       if (dx && dy && (!passableTile(cx + dx, cy) || !passableTile(cx, cy + dy))) continue;
@@ -109,8 +113,7 @@ globalThis.controller = {
   tick(o) {
     routesThisTick = 0;
     // remember contacts briefly for focus fire continuity
-    for (const c of o.contacts) memory[c.id] = { ...c, seen: o.tick };
-    const contacts = Object.values(memory).filter(c => o.tick - c.seen < 60);
+    
     // focus target: weakest, weighted by closeness to squad centre
     const alive = o.units.filter(u => u.alive);
     const cx = alive.reduce((s, u) => s + u.x, 0) / Math.max(1, alive.length);
@@ -120,6 +123,8 @@ globalThis.controller = {
       const s = c.hpFrac / FP * 30 + dist(cx, cy, c.x, c.y) / FP;
       if (s < fs) { fs = s; focus = c; }
     }
+    const objectives = (o.objectives || []).filter(ob => !(ob.owner === side && ob.state === "held"));
+    objectives.sort((a, b) => b.weight - a.weight);
     const units = [];
     alive.forEach((u, idx) => {
       const spec = rules.units[u.kind];
@@ -132,8 +137,6 @@ globalThis.controller = {
 
       // --- movement goal ---
       let goal = null, speed = 1;
-      const objectives = (o.objectives || []).filter(ob => !(ob.owner === side && ob.state === "held"));
-      objectives.sort((a, b) => b.weight - a.weight);
       if (u.kind === "artillery") {
         // standoff: stay behind squad, within range of focus/objective
         if (near && nd < spec.gun.minRange * 1.6) goal = [u.x * 2 - near.x, u.y * 2 - near.y];
